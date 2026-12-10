@@ -1,10 +1,10 @@
 const { onRequest } = require("firebase-functions/v2/https");
 const cors = require("cors")({ origin: true });
 const http = require("http");
+const https = require("https");
 const crypto = require("crypto");
 const vm = require("vm");
 const iconv = require("iconv-lite");
-const cheerio = require("cheerio");
 
 // 날짜 포맷 (YY-MM-DD)
 function formatDate(date) {
@@ -38,20 +38,56 @@ function getCurrentWeekRange() {
     return `${formatDate(monday)} ~ ${formatDate(friday)}`;
 }
 
-// 타임아웃이 적용된 HTTP GET 헬퍼
-function httpGet(url, headers = {}, timeoutMs = 7000) {
+// EUC-KR 디코더 (네이티브 TextDecoder 우선, 미지원 환경 시 iconv-lite 폴백)
+function decodeEucKr(buf) {
+    try {
+        return new TextDecoder("euc-kr").decode(buf);
+    } catch (_) {
+        return iconv.decode(Buffer.from(buf), "EUC-KR");
+    }
+}
+
+class SafeTextDecoder {
+    constructor(encoding = "utf-8", options = {}) {
+        this.encoding = String(encoding || "utf-8").toLowerCase();
+        this.options = options;
+        try {
+            this._native = new TextDecoder(encoding, options);
+        } catch (_) {
+            this._native = null;
+        }
+    }
+    decode(input) {
+        if (this._native) return this._native.decode(input);
+        const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
+        if (this.encoding.includes("euc-kr") || this.encoding.includes("ks_c_5601")) {
+            return iconv.decode(buf, "EUC-KR");
+        }
+        return buf.toString("utf8");
+    }
+}
+
+// 타임아웃 및 GET/POST 지원 HTTP 요청 헬퍼
+function httpRequest(url, options = {}) {
     return new Promise((resolve, reject) => {
-        const req = http.get(
-            url,
-            {
-                headers: {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
-                    ...headers
-                },
-                timeout: timeoutMs
-            },
+        const parsed = new URL(url);
+        const mod = parsed.protocol === "https:" ? https : http;
+        const method = (options.method || "GET").toUpperCase();
+        const bodyBuf = options.body != null ? Buffer.from(String(options.body), "utf8") : null;
+
+        const headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "*/*",
+            "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+            ...(options.headers || {})
+        };
+        if (bodyBuf && method !== "GET" && method !== "HEAD") {
+            headers["Content-Length"] = bodyBuf.length;
+        }
+
+        const req = mod.request(
+            parsed,
+            { method, headers, timeout: options.timeoutMs || 8000 },
             (res) => {
                 const chunks = [];
                 res.on("data", (c) => chunks.push(c));
@@ -66,52 +102,157 @@ function httpGet(url, headers = {}, timeoutMs = 7000) {
         );
         req.on("timeout", () => {
             req.destroy();
-            reject(new Error(`Timeout (${timeoutMs}ms) fetching ${url}`));
+            reject(new Error(`Timeout (${options.timeoutMs || 8000}ms) fetching ${url}`));
         });
         req.on("error", reject);
+        if (bodyBuf && method !== "GET" && method !== "HEAD") {
+            req.write(bodyBuf);
+        }
+        req.end();
     });
 }
 
-// 컴시간 다중 JS 난독화(hour-obfuscated-v2 + hour-ajax-obfuscated-v1 등) 반복 복호화
-function deobfuscateComcigan(input) {
-    let prev;
-    let cur = input;
-    const regex = /\/\* hour-[^*]*obfuscated-[^*]*\*\/\(function\(a,k\)\{[\s\S]*?\}\)\((\[\[[\s\S]*?\]\]),\s*(\d+)\);/g;
-    do {
-        prev = cur;
-        cur = cur.replace(regex, (match, arrExpr, kStr) => {
-            try {
-                const a = vm.runInNewContext(arrExpr, { String });
-                const k = parseInt(kStr, 10);
-                let s = "";
-                for (let i = 0; i < a.length; i++) {
-                    if (a[i][0]) {
-                        s += a[i][1];
-                        continue;
-                    }
-                    const b = a[i][1];
-                    for (let j = 0; j < b.length; j += 4) {
-                        s += String.fromCharCode(
-                            parseInt(b.substr(j, 4), 16) ^ ((k + (j / 4) * 13) & 255)
-                        );
-                    }
-                }
-                return s;
-            } catch (err) {
-                return match;
+// Node 내장 crypto 기반 CryptoJS 호환 심(Shim)
+function createCryptoJSShim() {
+    function makeWordArray(buf) {
+        return {
+            buf,
+            sigBytes: buf.length,
+            toString(enc) {
+                return (enc || CryptoJS.enc.Hex).stringify(this);
             }
-        });
-    } while (cur !== prev);
-    return cur;
+        };
+    }
+    function toBuf(val) {
+        if (val && Buffer.isBuffer(val.buf)) return val.buf;
+        if (Buffer.isBuffer(val)) return val;
+        return Buffer.from(String(val), "utf8");
+    }
+    const CryptoJS = {
+        enc: {
+            Base64: {
+                parse: (str) => makeWordArray(Buffer.from(String(str), "base64")),
+                stringify: (wa) => toBuf(wa).toString("base64")
+            },
+            Hex: {
+                parse: (str) => makeWordArray(Buffer.from(String(str), "hex")),
+                stringify: (wa) => toBuf(wa).toString("hex")
+            },
+            Utf8: {
+                parse: (str) => makeWordArray(Buffer.from(String(str), "utf8")),
+                stringify: (wa) => toBuf(wa).toString("utf8")
+            },
+            Latin1: {
+                parse: (str) => makeWordArray(Buffer.from(String(str), "latin1")),
+                stringify: (wa) => toBuf(wa).toString("latin1")
+            }
+        },
+        mode: { CBC: "CBC" },
+        pad: { Pkcs7: "Pkcs7" },
+        SHA256: (msg) => makeWordArray(crypto.createHash("sha256").update(toBuf(msg)).digest()),
+        HmacSHA256: (msg, key) => makeWordArray(crypto.createHmac("sha256", toBuf(key)).update(toBuf(msg)).digest()),
+        AES: {
+            decrypt: (cipherParams, key, cfg = {}) => {
+                const keyBuf = toBuf(key);
+                const ivBuf = toBuf(cfg.iv);
+                const ctBuf = toBuf(cipherParams.ciphertext || cipherParams);
+                const algo = keyBuf.length === 16 ? "aes-128-cbc" : keyBuf.length === 24 ? "aes-192-cbc" : "aes-256-cbc";
+                const decipher = crypto.createDecipheriv(algo, keyBuf, ivBuf);
+                const out = Buffer.concat([decipher.update(ctBuf), decipher.final()]);
+                return makeWordArray(out);
+            }
+        }
+    };
+    return CryptoJS;
 }
 
-// 양영중학교 시간표 파싱 (enc5 AES-256-CBC + QnmsbChange XOR + X-Hour-Token 대응)
+function decodeHtmlEntities(str) {
+    return str
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/&quot;/gi, "\"")
+        .trim();
+}
+
+function parseTableHtml(tableHtml, grade, classNum) {
+    const weekdayString = ["일", "월", "화", "수", "목", "금", "토"];
+    const schedule = [];
+    const trMatches = [...tableHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
+
+    trMatches.forEach((trMatch, timeIdx) => {
+        const currentTime = timeIdx - 2;
+        if (timeIdx <= 1) return;
+
+        const tdMatches = [...trMatch[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)];
+        tdMatches.forEach((tdMatch, weekDayIdx) => {
+            const currentWeekDay = weekDayIdx - 1;
+            if (weekDayIdx === 0 || weekDayIdx === 6) return;
+
+            if (!schedule[currentWeekDay]) {
+                schedule[currentWeekDay] = [];
+            }
+
+            const inner = tdMatch[1].trim();
+            const parts = inner
+                .split(/<br\s*\/?>/i)
+                .map((p) => decodeHtmlEntities(p.replace(/<[^>]+>/g, "")));
+            const subject = parts[0] || "";
+            const teacher = parts[1] || "";
+
+            schedule[currentWeekDay][currentTime] = {
+                grade,
+                class: classNum,
+                weekday: currentWeekDay,
+                weekdayString: weekdayString[weekDayIdx],
+                classTime: currentTime + 1,
+                teacher,
+                subject
+            };
+        });
+    });
+
+    return schedule;
+}
+
+// 컴시간 일자 드롭다운 옵션(<option value='1'>26-12-07 ~ 26-12-12</option>) 파싱
+function parseNalOptions(nalHtml) {
+    const opts = [];
+    const regex = /<option\s+value=['"]?(\d+)['"]?([^>]*)>([^<]+)<\/option>/gi;
+    let m;
+    while ((m = regex.exec(nalHtml || ""))) {
+        opts.push({
+            value: m[1],
+            selected: /\bselected\b/i.test(m[2]),
+            label: m[3].trim()
+        });
+    }
+    return opts;
+}
+
+// YY-MM-DD 시작일 기준 월~금 범위 문자열 생성
+function toMonFriRange(label) {
+    const m = String(label || "").match(/(\d{2})-(\d{2})-(\d{2})/);
+    if (!m) return null;
+    const monday = new Date(2000 + Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (isNaN(monday.getTime())) return null;
+    const friday = new Date(monday);
+    friday.setDate(monday.getDate() + 4);
+    return `${formatDate(monday)} ~ ${formatDate(friday)}`;
+}
+
+// 컴시간 클라이언트 스크립트를 격리된 VM에서 직접 실행하여 동적 난독화·함수명·POST·암호화 변경에 자동 대응
 async function fetchYangYoungTimetable(grade = 1, classNum = 6) {
+    const schoolKeyword = "양영중";
+    const fallbackSchoolCode = 10589;
+    const fallbackSchoolName = "양영중학교";
+
     let stUrl = "http://comci.net:4082/st";
     try {
-        const hostRes = await httpGet("http://xn--s39aj90b0nb2xw6xh.kr", {}, 3500);
+        const hostRes = await httpRequest("http://xn--s39aj90b0nb2xw6xh.kr", { timeoutMs: 3500 });
         const hostBody = hostRes.body.toString("utf8");
-        const frameMatch = hostBody.replace(/'/g, '"').match(/<frame [^>]*src="([^"]+)"/i);
+        const frameMatch = hostBody.replace(/'/g, "\"").match(/<frame [^>]*src="([^"]+)"/i);
         if (frameMatch && frameMatch[1]) {
             stUrl = frameMatch[1];
         }
@@ -122,193 +263,183 @@ async function fetchYangYoungTimetable(grade = 1, classNum = 6) {
     const parsedStUrl = new URL(stUrl);
     const baseUrl = parsedStUrl.origin;
 
-    const stRes = await httpGet(stUrl, {}, 7000);
+    const stRes = await httpRequest(stUrl, { timeoutMs: 8000 });
+    if (stRes.status !== 200) {
+        throw new Error(`컴시간 메인 페이지 응답 오류 (HTTP ${stRes.status})`);
+    }
     const setCookies = stRes.headers["set-cookie"] || [];
     const cookieHeader = setCookies.map((c) => c.split(";")[0]).join("; ");
+    const rawHtml = decodeEucKr(stRes.body);
 
-    const rawHtml = iconv.decode(stRes.body, "EUC-KR");
-    const html = deobfuscateComcigan(rawHtml);
+    const inlineScripts = [...rawHtml.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/gi)]
+        .filter((m) => !/\bsrc\s*=/i.test(m[1]))
+        .map((m) => m[2].trim())
+        .filter(Boolean);
 
-    const tokenMatch = html.match(/window\.__HourRequestToken\s*=\s*'([^']+)'/);
-    const token = tokenMatch ? tokenMatch[1] : "";
-
-    const scriptMatches = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
-    const mainScript = scriptMatches.map((m) => m[1]).find((s) => s.includes("function school_ra"));
-    if (!mainScript) {
-        throw new Error("컴시간 스크립트 소스를 찾을 수 없습니다.");
+    if (inlineScripts.length === 0) {
+        throw new Error("컴시간 인라인 스크립트를 찾을 수 없습니다.");
     }
 
-    // HChange AES-256-CBC 키 추출
-    const keyExprMatch = mainScript.match(/CryptoJS\.enc\.Hex\.parse\((\(function\(a\)\{[\s\S]*?\}\)\(\[[^\]]+\]\))\)/);
-    const aesKeyHex = keyExprMatch
-        ? vm.runInNewContext(keyExprMatch[1])
-        : "0c2bd8608f8e43a59cabdf160b3212ff1470d331a8d6d3e9345d8726927688da";
+    const domHtml = {};
+    const domText = {};
+    const domValues = {
+        sc: schoolKeyword,
+        ba: `${grade}-${classNum}`,
+        nal: "1",
+        yo: "1"
+    };
+    const pendingAjax = [];
+    const alerts = [];
 
-    function decryptHChange(rawText) {
-        const data = rawText.replace(/\x00+$/, "").trim();
-        if (!data.startsWith("enc1:") && !data.startsWith("enc5:")) return data;
-        const parts = data.split(":");
-        if (parts.length !== 4) throw new Error("암호화된 시간표 응답 형식이 올바르지 않습니다.");
-        const enc = parts[0] === "enc5" ? "base64" : "hex";
-        const iv = Buffer.from(parts[1], enc);
-        const ciphertext = Buffer.from(parts[2], enc);
-        const key = Buffer.from(aesKeyHex, "hex");
-        const decipher = crypto.createDecipheriv("aes-256-cbc", key, iv);
-        const decrypted = decipher.update(ciphertext, undefined, "utf8") + decipher.final("utf8");
-        return decrypted.replace(/\x00+$/, "");
-    }
-
-    // QnmsbChange XOR 키 추출
-    const qnmsbKeyMatch = mainScript.match(/function QnmsbChange[\s\S]*?var 키=(String\.fromCharCode\([^)]+\));/);
-    const qnmsbKey = qnmsbKeyMatch
-        ? vm.runInNewContext(qnmsbKeyMatch[1], { String })
-        : "LEON95_Vs`_O";
-
-    function qnmsbChange(cipherB64) {
-        if (!cipherB64) return "";
-        const buf = Buffer.from(cipherB64, "base64");
-        const out = Buffer.alloc(buf.length);
-        for (let i = 0; i < buf.length; i++) {
-            out[i] = buf[i] ^ qnmsbKey.charCodeAt(i % qnmsbKey.length);
-        }
-        return iconv.decode(out, "EUC-KR");
-    }
-
-    const routeMatch = mainScript.match(/url\s*:\s*'\.\/([^?']+)\?'/);
-    const route = routeMatch ? routeMatch[1] : "970543";
-
-    const searchPrefixMatch = mainScript.match(/btoa\('([^']+)'\s*\+\s*encodeURIComponent\(sc\)\s*\+\s*'([^']*)'\)/);
-    const searchPrefix = searchPrefixMatch ? searchPrefixMatch[1] : "76952l";
-    const searchSuffix = searchPrefixMatch ? searchPrefixMatch[2] : "_enc5";
-
-    const scDataMatch = mainScript.match(/sc_data\('([^']+)'/);
-    const scPrefix = scDataMatch ? scDataMatch[1] : "11125_";
-
-    const reqHeaders = {
-        "X-Hour-Token": token,
-        "Referer": stUrl,
-        ...(cookieHeader ? { "Cookie": cookieHeader } : {})
+    const $ = function (selector) {
+        const key = typeof selector === "string" ? selector.replace(/^#/, "") : "";
+        return {
+            ajaxError: () => {},
+            hide: () => {},
+            show: () => {},
+            empty: () => ({
+                append: (html) => {
+                    domHtml[key] = String(html || "");
+                }
+            }),
+            text: (txt) => {
+                domText[key] = String(txt || "");
+            }
+        };
     };
 
-    // 학교 검색 (기본값: 양영중학교 10589)
-    let targetSchoolCode = 10589;
-    let targetSchoolName = "양영중학교";
-
-    try {
-        const searchB64 = Buffer.from(searchPrefix + encodeURIComponent("양영중") + searchSuffix).toString("base64");
-        const searchUrl = `${baseUrl}/${route}?${encodeURIComponent(searchB64)}`;
-        const searchRes = await httpGet(searchUrl, reqHeaders, 5000);
-        if (searchRes.status === 200) {
-            const searchDec = decryptHChange(searchRes.body.toString("utf8"));
-            const searchJson = JSON.parse(searchDec.substr(0, searchDec.lastIndexOf("}") + 1));
-            const schoolList = searchJson["학교검색"] || [];
-            const divMatch = mainScript.match(/Math\.floor\(학교명단\[i\]\[0\]\/(\d+)\)\+(\d+)/);
-            const divNum = divMatch ? Number(divMatch[1]) : 6347;
-            const divAdd = divMatch ? Number(divMatch[2]) : 2;
-
-            for (const item of schoolList) {
-                if (!item || item[0] === 0) continue;
-                const name = qnmsbChange(item[2]);
-                const rIdx = Math.floor(item[0] / divNum) + divAdd;
-                const code = Number(qnmsbChange(item[rIdx]));
-                if (name && code) {
-                    targetSchoolName = name;
-                    targetSchoolCode = code;
-                    if (name.includes("양영중")) break;
-                }
+    $.ajax = function (opts) {
+        const p = (async () => {
+            const targetUrlObj = new URL(opts.url, stUrl);
+            if (targetUrlObj.origin !== baseUrl) {
+                throw new Error("허용되지 않은 외부 오리진 요청 차단");
             }
-        }
-    } catch (searchErr) {
-        console.warn("학교 검색 생략, 기본 코드(10589) 사용:", searchErr.message);
-    }
+            const method = (opts.method || opts.type || "GET").toUpperCase();
+            const reqHeaders = {
+                "Referer": stUrl,
+                "Origin": baseUrl,
+                ...(cookieHeader ? { "Cookie": cookieHeader } : {}),
+                ...(opts.contentType ? { "Content-Type": opts.contentType } : {}),
+                ...(opts.headers || {})
+            };
 
-    // 시간표 데이터 조회
-    const ttParam = Buffer.from(`${scPrefix}${targetSchoolCode}_0_1${searchSuffix}`).toString("base64");
-    const ttUrl = `${baseUrl}/${route}?${ttParam}`;
-    const ttRes = await httpGet(ttUrl, reqHeaders, 7000);
-    if (ttRes.status !== 200) {
-        throw new Error(`컴시간 시간표 응답 오류 (HTTP ${ttRes.status})`);
-    }
+            let finalUrl = targetUrlObj.toString();
+            let body = undefined;
+            if (method === "GET" && opts.data) {
+                finalUrl += (finalUrl.includes("?") ? "&" : "?") + opts.data;
+            } else if (opts.data != null) {
+                body = opts.data;
+            }
 
-    let ttDec = decryptHChange(ttRes.body.toString("utf8"));
-    ttDec = ttDec.substr(0, ttDec.lastIndexOf("}") + 1);
-    const timetableJson = JSON.parse(ttDec);
+            const res = await httpRequest(finalUrl, { method, headers: reqHeaders, body, timeoutMs: 8000 });
+            const text = res.body.toString("utf8");
+            if (res.status >= 200 && res.status < 300) {
+                if (typeof opts.success === "function") {
+                    opts.success(text);
+                }
+            } else {
+                throw new Error(`컴시간 API 응답 오류 (HTTP ${res.status})`);
+            }
+        })();
+        pendingAjax.push(p);
+        return p;
+    };
 
-    const fnNameMatch = mainScript.match(/function (자료\d+)\s*\(/);
-    if (!fnNameMatch) {
-        throw new Error("시간표 생성 함수를 찾을 수 없습니다.");
-    }
-    const fnName = fnNameMatch[1];
+    const storage = {
+        sc: String(fallbackSchoolCode),
+        scnm: fallbackSchoolName,
+        ba: `${grade}-${classNum}`,
+        hour: "{}",
+        r: "1",
+        r2: "0"
+    };
 
     const sandbox = {
-        window: { __HourRequestToken: token, localStorage: {}, isNaN },
-        document: { getElementById: () => ({ value: "1-1" }) },
-        $: () => ({
-            ajaxError: () => {},
-            empty: () => ({ append: () => {} }),
-            show: () => {},
-            hide: () => {},
-            text: () => {}
-        }),
-        H시간표: timetableJson,
-        QnmsbChange: qnmsbChange,
-        atob: (b64) => Buffer.from(b64, "base64").toString("binary"),
-        btoa: (bin) => Buffer.from(bin, "binary").toString("base64"),
-        TextDecoder,
+        CryptoJS: createCryptoJSShim(),
+        $: $,
+        jQuery: $,
+        localStorage: storage,
+        document: {
+            getElementById: (id) => ({
+                get value() { return domValues[id] || ""; },
+                set value(v) { domValues[id] = String(v); }
+            })
+        },
+        alert: (msg) => alerts.push(String(msg)),
+        confirm: () => false,
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+        atob: (b64) => Buffer.from(String(b64), "base64").toString("binary"),
+        btoa: (bin) => Buffer.from(String(bin), "binary").toString("base64"),
+        TextDecoder: SafeTextDecoder,
         Uint8Array,
-        Number,
-        String,
-        Array,
-        Object,
-        Math,
-        Date,
-        JSON,
+        URL,
+        encodeURIComponent,
+        decodeURIComponent,
         isNaN,
         parseInt,
-        encodeURIComponent
+        parseFloat
     };
-    sandbox.$.ajax = () => {};
+    sandbox.window = sandbox;
+    sandbox.self = sandbox;
 
-    const tableHtml = vm.runInNewContext(
-        `${mainScript}\nQnmsbChange = this.QnmsbChange;\n${fnName}(H시간표, ${Number(grade)}, ${Number(classNum)});`,
-        sandbox,
-        { timeout: 3000 }
-    );
+    const ctx = vm.createContext(sandbox);
 
-    const $ = cheerio.load(tableHtml);
-    const weekdayString = ["일", "월", "화", "수", "목", "금", "토"];
-    const schedule = [];
+    async function drainAjax() {
+        while (pendingAjax.length > 0) {
+            const batch = pendingAjax.splice(0, pendingAjax.length);
+            await Promise.all(batch);
+        }
+    }
 
-    $("tr").each(function (timeIdx) {
-        const currentTime = timeIdx - 2;
-        if (timeIdx <= 1) return;
+    // 모든 인라인 스크립트 실행 (토큰 설정 -> 난독화 함수 정의 -> 초기 시간표 자동 조회)
+    for (const code of inlineScripts) {
+        vm.runInContext(code, ctx, { timeout: 5000 });
+    }
+    await drainAjax();
 
-        $(this).find("td").each(function (weekDayIdx) {
-            const currentWeekDay = weekDayIdx - 1;
-            if (weekDayIdx === 0 || weekDayIdx === 6) return;
-
-            if (!schedule[currentWeekDay]) {
-                schedule[currentWeekDay] = [];
+    // 만약 기본 학교코드 자동 조회가 실행되지 않았을 경우 학교 검색으로 폴백
+    if (!domHtml["hour"] || !/<table/i.test(domHtml["hour"])) {
+        if (typeof ctx.sc2_search === "function") {
+            domValues["sc"] = schoolKeyword;
+            vm.runInContext("sc2_search();", ctx, { timeout: 3000 });
+            await drainAjax();
+            const searchHtml = domHtml["학교명단검색"] || "";
+            const matchSchool = searchHtml.match(/sc_disp\((\d+)\)[^>]*>([^<]*양영중[^<]*)</i);
+            if (matchSchool && typeof ctx.sc_disp === "function") {
+                storage.ba = `${grade}-${classNum}`;
+                vm.runInContext(`sc_disp(${Number(matchSchool[1])});`, ctx, { timeout: 3000 });
+                await drainAjax();
             }
+        }
+    }
 
-            const subject = $(this).contents().first().text().trim();
-            const teacher = $(this).contents().last().text().trim();
-            schedule[currentWeekDay][currentTime] = {
-                grade,
-                class: classNum,
-                weekday: currentWeekDay,
-                weekdayString: weekdayString[weekDayIdx],
-                classTime: currentTime + 1,
-                teacher: subject && teacher === subject ? "" : teacher,
-                subject
-            };
-        });
-    });
+    // 주말 등 다음 주 시간표가 이미 공개된 경우 해당 주차 자동 선택
+    const targetWeekRange = getCurrentWeekRange();
+    const targetMonday = targetWeekRange.split(" ~ ")[0];
+    let nalOpts = parseNalOptions(domHtml["nal"]);
+    const matchingOpt = nalOpts.find((o) => o.label.startsWith(targetMonday));
+    if (matchingOpt && !matchingOpt.selected && typeof ctx.nal_change === "function") {
+        domValues["nal"] = matchingOpt.value;
+        vm.runInContext("nal_change();", ctx, { timeout: 3000 });
+        await drainAjax();
+        nalOpts = parseNalOptions(domHtml["nal"]);
+    }
+
+    const tableHtml = domHtml["hour"] || "";
+    if (!/<table/i.test(tableHtml)) {
+        throw new Error(`시간표 테이블 렌더링 실패${alerts.length ? ` (${alerts.join(", ")})` : ""}`);
+    }
+
+    const selectedOpt = nalOpts.find((o) => o.selected) || nalOpts[0];
+    const resolvedWeekRange = (selectedOpt && toMonFriRange(selectedOpt.label)) || targetWeekRange;
+    const schedule = parseTableHtml(tableHtml, grade, classNum);
 
     return {
-        schoolName: targetSchoolName,
+        schoolName: storage.scnm || fallbackSchoolName,
         grade,
         classNum,
+        currentWeekRange: resolvedWeekRange,
         schedule
     };
 }
@@ -332,7 +463,6 @@ exports.getTimetable = onRequest(
                 if (!forceRefresh && cachedResponse && (now - cachedAt < CACHE_TTL_MS)) {
                     return res.status(200).json({
                         ...cachedResponse,
-                        currentWeekRange: getCurrentWeekRange(),
                         cached: true
                     });
                 }
@@ -343,7 +473,7 @@ exports.getTimetable = onRequest(
                     schoolName: data.schoolName,
                     grade: data.grade,
                     classNum: data.classNum,
-                    currentWeekRange: getCurrentWeekRange(),
+                    currentWeekRange: data.currentWeekRange,
                     schedule: data.schedule
                 };
 
@@ -356,7 +486,6 @@ exports.getTimetable = onRequest(
                 if (cachedResponse) {
                     return res.status(200).json({
                         ...cachedResponse,
-                        currentWeekRange: getCurrentWeekRange(),
                         staleCache: true
                     });
                 }

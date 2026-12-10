@@ -1,5 +1,5 @@
 // PWA Service Worker for Yangyoung 1-6
-const CACHE_NAME = 'yangyoung-1-6-v9';
+const CACHE_NAME = 'yangyoung-1-6-v10';
 
 const PRECACHE_ASSETS = [
     './',

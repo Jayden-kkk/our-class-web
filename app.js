@@ -1531,7 +1531,7 @@ function initApp() {
         const cloudFuncUrl = `https://us-central1-our-class-web.cloudfunctions.net/getTimetable${forceRefresh ? `?refresh=1&${cacheBuster}` : ''}`;
 
         const sources = [
-            { url: cloudFuncUrl, timeoutMs: 5500 },
+            { url: cloudFuncUrl, timeoutMs: 8500 },
             { url: githubRawUrl, timeoutMs: 3500 },
             { url: localJsonUrl, timeoutMs: 2500 }
         ];
@@ -1588,7 +1588,7 @@ function initApp() {
 
             if (resJson && resJson.success && resJson.schedule) {
                 if (weekRangeTextEl) {
-                    const rangeStr = getTimetableWeekRangeStr() || resJson.currentWeekRange;
+                    const rangeStr = resJson.currentWeekRange || getTimetableWeekRangeStr();
                     weekRangeTextEl.textContent = `일자: ${rangeStr}`;
                 }
                 renderTimetableData(resJson.schedule);

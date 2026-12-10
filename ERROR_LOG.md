@@ -88,5 +88,28 @@
 3. **GitHub Actions 자동 백업 동기화 구축 ([`.github/workflows/update-timetable.yml`](file:///c:/Users/HOME/Desktop/junwoo/.github/workflows/update-timetable.yml))**
    - 매일 4회(KST 07:30, 12:30, 18:30, 23:30) 자동으로 컴시간 최신 시간표를 가져와 백업용 [`timetable-data.json`](file:///c:/Users/HOME/Desktop/junwoo/timetable-data.json)을 갱신하도록 구성.
 
+---
+
+## 4. [2026-12-10] 컴시간 함수명 랜덤화 및 POST API 전환으로 인한 시간표 오표시(HTTP 404 / 구 데이터 폴백) 해결
+
+### 📌 증상
+- 12월 10일 기준 웹사이트 주간 시간표 모달에서 이번 주(`26-12-07 ~ 26-12-11`) 실제 시간표가 아니라 11월 23일자 구 시간표가 표시되는 현상 발생.
+- Cloud Functions (`getTimetable`) 호출 시 `{"success":false,"error":"컴시간 시간표 응답 오류 (HTTP 404)"}` 반환, 이로 인해 프론트엔드가 11월 23일 이후 갱신이 중단된 GitHub Raw [`timetable-data.json`](file:///c:/Users/HOME/Desktop/junwoo/timetable-data.json)으로 폴백됨.
+
+### 🔍 원인 분석
+- 컴시간알리미(`comci.net:4082/st`) 측에서 11월 말 이후 추가 보안 패치를 적용:
+  1. **API 요청 방식 변경**: 기존 `GET ./970543?<base64>` 방식에서 **`POST ./146565`** (`Content-Type: text/plain; charset=UTF-8`, 본문에 Base64 전달) 방식으로 전환.
+  2. **모든 핵심 함수명·변수명·접두사 랜덤화**: `QAjaxSchool` → `JR2F`, `QAjaxTimetable` → `Wg70`, `자료150` → `UEE653`, `H시간표` → `E4wL`, `sc_data` → `rre2`, `QnmsbChange` → `cc09`, `HChange` → `Gl6P`, `enc5:` → `5028:` 등 동적으로 이름이 변경됨.
+  3. 기존 정규식 기반 파서가 바뀐 라우트(`?` 없음)와 함수명을 매칭하지 못해 구 라우트(`970543` GET)로 요청하며 `HTTP 404` 발생.
+
+### ✅ 해결 방법 (정규식 의존 완전 제거)
+1. **격리된 Node `vm` 기반 컴시간 클라이언트 스크립트 직접 실행 엔진 도입 ([`functions/index.js`](file:///c:/Users/HOME/Desktop/junwoo/functions/index.js), [`scripts/update-timetable.js`](file:///c:/Users/HOME/Desktop/junwoo/scripts/update-timetable.js))**
+   - 특정 함수명·라우트·HTTP 메서드·암호화 키를 정규식으로 추출하는 방식을 폐기하고, Node 내장 `crypto` 기반 `CryptoJS` 호환 심과 최소 jQuery(`$`, `$.ajax`) 목(Mock)을 제공하여 컴시간의 인라인 스크립트 자체를 격리된 `vm`에서 직접 실행하도록 구조 전면 개선.
+   - 향후 컴시간 측에서 난독화 버전, 함수명/변수명, GET/POST 방식, 암호화 키·프리픽스를 수시로 변경하더라도 별도 코드 수정 없이 자동으로 대응 가능.
+   - 주말 등 다음 주 시간표가 이미 게시된 경우 컴시간 일자 드롭다운(`#nal`)에서 해당 주차를 자동 선택하고 실제 조회된 주차 일자를 반환하도록 개선.
+2. **프론트엔드 주차 표시 및 콜드 스타트 타임아웃 보완 ([`app.js`](file:///c:/Users/HOME/Desktop/junwoo/app.js))**
+   - `getTimetable` 콜드 스타트 지연을 고려해 타임아웃을 `8500ms`로 상향하고, 실제 수신된 시간표의 `currentWeekRange`를 우선 표기하도록 수정.
+
+
 
 
