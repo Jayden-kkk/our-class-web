@@ -4,7 +4,7 @@
   "grade": 1,
   "classNum": 6,
   "currentWeekRange": "26-12-21 ~ 26-12-25",
-  "updatedAt": "2026-12-22T20:30:12.708Z",
+  "updatedAt": "2026-12-23T02:46:35.997Z",
   "schedule": [
     [
       {
@@ -170,8 +170,8 @@
         "weekday": 2,
         "weekdayString": "수",
         "classTime": 2,
-        "teacher": "이선",
-        "subject": "사회"
+        "teacher": "황은",
+        "subject": "체육"
       },
       {
         "grade": 1,
@@ -188,8 +188,8 @@
         "weekday": 2,
         "weekdayString": "수",
         "classTime": 4,
-        "teacher": "황은",
-        "subject": "체육"
+        "teacher": "이선",
+        "subject": "사회"
       },
       {
         "grade": 1,
