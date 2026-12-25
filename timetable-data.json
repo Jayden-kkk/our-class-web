@@ -3,8 +3,8 @@
   "schoolName": "양영중학교",
   "grade": 1,
   "classNum": 6,
-  "currentWeekRange": "26-12-21 ~ 26-12-25",
-  "updatedAt": "2026-12-25T10:58:25.699Z",
+  "currentWeekRange": "26-12-28 ~ 27-01-01",
+  "updatedAt": "2026-12-25T20:01:48.701Z",
   "schedule": [
     [
       {
@@ -49,8 +49,8 @@
         "weekday": 0,
         "weekdayString": "월",
         "classTime": 5,
-        "teacher": "김혜",
-        "subject": "스포"
+        "teacher": "",
+        "subject": ""
       },
       {
         "grade": 1,
@@ -58,8 +58,8 @@
         "weekday": 0,
         "weekdayString": "월",
         "classTime": 6,
-        "teacher": "김혜",
-        "subject": "스포"
+        "teacher": "",
+        "subject": ""
       },
       {
         "grade": 1,
@@ -87,8 +87,8 @@
         "weekday": 1,
         "weekdayString": "화",
         "classTime": 1,
-        "teacher": "전푸",
-        "subject": "영어"
+        "teacher": "정재",
+        "subject": "도덕B"
       },
       {
         "grade": 1,
@@ -96,8 +96,8 @@
         "weekday": 1,
         "weekdayString": "화",
         "classTime": 2,
-        "teacher": "오은",
-        "subject": "한문"
+        "teacher": "최정",
+        "subject": "정보"
       },
       {
         "grade": 1,
@@ -132,8 +132,8 @@
         "weekday": 1,
         "weekdayString": "화",
         "classTime": 6,
-        "teacher": "",
-        "subject": ""
+        "teacher": "여신",
+        "subject": "미술"
       },
       {
         "grade": 1,
@@ -161,8 +161,8 @@
         "weekday": 2,
         "weekdayString": "수",
         "classTime": 1,
-        "teacher": "정해",
-        "subject": "수학"
+        "teacher": "오은",
+        "subject": "한문"
       },
       {
         "grade": 1,
@@ -170,8 +170,8 @@
         "weekday": 2,
         "weekdayString": "수",
         "classTime": 2,
-        "teacher": "황은",
-        "subject": "체육"
+        "teacher": "이선",
+        "subject": "사회"
       },
       {
         "grade": 1,
@@ -188,8 +188,8 @@
         "weekday": 2,
         "weekdayString": "수",
         "classTime": 4,
-        "teacher": "이선",
-        "subject": "사회"
+        "teacher": "전푸",
+        "subject": "영어"
       },
       {
         "grade": 1,
@@ -206,8 +206,8 @@
         "weekday": 2,
         "weekdayString": "수",
         "classTime": 6,
-        "teacher": "정해",
-        "subject": "수학"
+        "teacher": "황은",
+        "subject": "체육"
       },
       {
         "grade": 1,
@@ -235,8 +235,8 @@
         "weekday": 3,
         "weekdayString": "목",
         "classTime": 1,
-        "teacher": "최정",
-        "subject": "동아"
+        "teacher": "양선",
+        "subject": "자치"
       },
       {
         "grade": 1,
@@ -245,15 +245,6 @@
         "weekdayString": "목",
         "classTime": 2,
         "teacher": "최정",
-        "subject": "동아"
-      },
-      {
-        "grade": 1,
-        "class": 6,
-        "weekday": 3,
-        "weekdayString": "목",
-        "classTime": 3,
-        "teacher": "양선",
         "subject": "과학"
       },
       {
@@ -261,9 +252,18 @@
         "class": 6,
         "weekday": 3,
         "weekdayString": "목",
+        "classTime": 3,
+        "teacher": "",
+        "subject": ""
+      },
+      {
+        "grade": 1,
+        "class": 6,
+        "weekday": 3,
+        "weekdayString": "목",
         "classTime": 4,
-        "teacher": "황은",
-        "subject": "체육"
+        "teacher": "",
+        "subject": ""
       },
       {
         "grade": 1,
@@ -271,8 +271,8 @@
         "weekday": 3,
         "weekdayString": "목",
         "classTime": 5,
-        "teacher": "정해",
-        "subject": "수학"
+        "teacher": "",
+        "subject": ""
       },
       {
         "grade": 1,
@@ -280,8 +280,8 @@
         "weekday": 3,
         "weekdayString": "목",
         "classTime": 6,
-        "teacher": "윤은",
-        "subject": "진로"
+        "teacher": "",
+        "subject": ""
       },
       {
         "grade": 1,
